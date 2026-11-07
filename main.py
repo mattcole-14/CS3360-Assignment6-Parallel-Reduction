@@ -2,6 +2,10 @@
 
 import multiprocessing as mp
 import random
+import platform
+import statistics
+import time
+from pathlib import Path
 
 ARRAY_SIZE = 1_000_000
 RANDOM_SEED = 3360
@@ -40,32 +44,125 @@ def parallel_reduce(numbers, worker_count):
 
 
 def main():
-    # A fixed seed makes the generated input reproducible.
     rng = random.Random(RANDOM_SEED)
     numbers = [
         rng.randint(-1_000_000, 1_000_000)
         for _ in range(ARRAY_SIZE)
     ]
-
     expected = reduce_chunk(numbers)
 
+    worker_counts = (1, 2, 4, 8)
+    trials = 5
+    serial_fraction = 0.05
+    results = []
+
     print(f"Array size: {len(numbers):,}")
-    print(f"Sequential minimum: {expected[0]}")
-    print(f"Sequential maximum: {expected[1]}")
+    print(f"Python: {platform.python_version()}")
+    print(f"System: {platform.system()} {platform.release()}")
+    print(f"Logical CPUs: {mp.cpu_count()}")
+    print(f"Trials per configuration: {trials}")
+    print("Timing includes splitting, process startup, transfer, and reduction.")
     print()
 
-    for worker_count in (1, 2, 4, 8):
-        result = parallel_reduce(numbers, worker_count)
+    for worker_count in worker_counts:
+        # Untimed warm-up and correctness check.
+        if parallel_reduce(numbers, worker_count) != expected:
+            raise RuntimeError("Warm-up correctness check failed.")
 
-        if result != expected:
-            raise RuntimeError(
-                f"Incorrect result with {worker_count} workers: {result}"
+    timings = {workers: [] for workers in worker_counts}
+
+    # Rotate configuration order to reduce consistent ordering bias.
+    for trial in range(trials):
+        offset = trial % len(worker_counts)
+        order = worker_counts[offset:] + worker_counts[:offset]
+
+        for worker_count in order:
+            start = time.perf_counter()
+            result = parallel_reduce(numbers, worker_count)
+            elapsed_ms = (time.perf_counter() - start) * 1000
+
+            if result != expected:
+                raise RuntimeError(
+                    f"Correctness check failed for {worker_count} workers."
+                )
+
+            timings[worker_count].append(elapsed_ms)
+            print(
+                f"Trial {trial + 1}/{trials}, "
+                f"{worker_count} worker(s): {elapsed_ms:.3f} ms | PASS"
             )
 
-        print(
-            f"{worker_count} worker(s): "
-            f"min = {result[0]}, max = {result[1]} | PASS"
+    baseline_ms = statistics.median(timings[1])
+
+    for worker_count in worker_counts:
+        median_ms = statistics.median(timings[worker_count])
+        speedup = baseline_ms / median_ms
+        theoretical = 1 / (
+            serial_fraction + (1 - serial_fraction) / worker_count
         )
+        efficiency = speedup / worker_count * 100
+
+        results.append(
+            f"| {worker_count} | {median_ms:.3f} | {speedup:.3f}x "
+            f"| {theoretical:.3f}x | {efficiency:.2f}% |"
+        )
+
+    table = "\n".join([
+        "| Workers (processes) | Median time (ms) | Measured speedup "
+        "| Amdahl speedup (S = 5%) | Parallel efficiency |",
+        "| --- | ---: | ---: | ---: | ---: |",
+        *results,
+    ])
+
+    raw_rows = [
+        f"| {workers} | {trial_number} | {elapsed:.3f} |"
+        for workers in worker_counts
+        for trial_number, elapsed in enumerate(timings[workers], start=1)
+    ]
+
+    report = "\n".join([
+        "# Parallel Array Reduction Benchmark",
+        "",
+        f"- Array size: {ARRAY_SIZE:,} integers",
+        f"- Random seed: {RANDOM_SEED}",
+        f"- Python: {platform.python_version()}",
+        f"- System: {platform.system()} {platform.release()}",
+        f"- Logical CPUs: {mp.cpu_count()}",
+        f"- Trials per configuration: {trials}",
+        "- Summary statistic: median execution time",
+        "- Baseline: the same reduction pipeline with one worker process",
+        "- Timing includes array splitting, process creation, data transfer,",
+        "  worker computation, final reduction, and pool cleanup.",
+        "- Input generation and correctness comparisons are excluded.",
+        "- Each configuration receives one untimed warm-up.",
+        "- Configuration order rotates between trials.",
+        "- Every result is checked against the sequential minimum and maximum.",
+        "- S = 5% is the assignment's theoretical assumption, not a measured value.",
+        "",
+        "## Benchmark Summary",
+        "",
+        table,
+        "",
+        "Measured speedup = one-worker median / T-worker median.",
+        "",
+        "Parallel efficiency = measured speedup / T × 100%.",
+        "",
+        "## Raw Measurements",
+        "",
+        "| Workers | Trial | Time (ms) |",
+        "| --- | ---: | ---: |",
+        *raw_rows,
+        "",
+    ])
+
+    output_path = Path(__file__).resolve().parent / "benchmark_results.md"
+    output_path.write_text(report, encoding="utf-8")
+
+    print()
+    print(table)
+    print(f"\nResults saved to: {output_path}")
+
+
 
 
 # Required for multiprocessing on Windows.
