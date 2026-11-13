@@ -254,3 +254,15 @@ Run:
 
 The program prints the benchmark table and writes
 benchmark_results.md containing the summary and raw measurements.
+
+### Amdahl Speedup Curves
+
+![Amdahl speedup curves](amdahl_curves.png)
+
+The left panel uses the Part 1 serial fraction of 20%.
+The marked three-core allocation comes from the feasible DAG
+schedule, since the supplied allocation formula is undefined.
+
+The right panel compares the Part 2 prediction, using a 5%
+serial fraction, with speedups calculated from the recorded
+median benchmark times. The curves represent separate models.
